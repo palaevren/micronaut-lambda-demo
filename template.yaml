@@ -1,0 +1,567 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Transform: AWS::Serverless-2016-10-31
+Description: >
+  Person & Client Management Microservice with Multi-Table Design
+  
+  Serverless application using individual Lambda functions for each operation,
+  API Gateway for HTTP routing, and separate DynamoDB tables for Person and Client entities.
+
+Parameters:
+  Environment:
+    Type: String
+    Default: dev
+    Description: Environment name (dev, staging, prod)
+  
+Globals:
+  Function:
+    Timeout: 30
+    MemorySize: 512
+    Runtime: java21
+    Architectures:
+      - x86_64
+    Environment:
+      Variables:
+        PERSON_TABLE_NAME: !Ref PersonTable
+        CLIENT_TABLE_NAME: !Ref ClientTable
+
+Resources:
+  # DynamoDB Tables - Multi-table design for clear separation
+  
+  # Person Table - Stores person entities and their contact information
+  PersonTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: !Sub "persons-${Environment}"
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: personId
+          AttributeType: S
+        - AttributeName: email
+          AttributeType: S
+        - AttributeName: phoneNumber
+          AttributeType: S
+      KeySchema:
+        - AttributeName: personId
+          KeyType: HASH
+      GlobalSecondaryIndexes:
+        - IndexName: email-index
+          KeySchema:
+            - AttributeName: email
+              KeyType: HASH
+          Projection:
+            ProjectionType: ALL
+        - IndexName: phone-index
+          KeySchema:
+            - AttributeName: phoneNumber
+              KeyType: HASH
+          Projection:
+            ProjectionType: ALL
+      StreamSpecification:
+        StreamViewType: NEW_AND_OLD_IMAGES
+      PointInTimeRecoverySpecification:
+        PointInTimeRecoveryEnabled: true
+      Tags:
+        - Key: Environment
+          Value: !Ref Environment
+        - Key: Service
+          Value: person-management
+        - Key: Entity
+          Value: Person
+
+  # Client Table - Stores client entities and their relationships
+  ClientTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: !Sub "clients-${Environment}"
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: clientId
+          AttributeType: S
+        - AttributeName: selfPersonId
+          AttributeType: S
+        - AttributeName: caregiverPersonId
+          AttributeType: S
+      KeySchema:
+        - AttributeName: clientId
+          KeyType: HASH
+      GlobalSecondaryIndexes:
+        - IndexName: person-index
+          KeySchema:
+            - AttributeName: selfPersonId
+              KeyType: HASH
+          Projection:
+            ProjectionType: ALL
+        - IndexName: caregiver-index
+          KeySchema:
+            - AttributeName: caregiverPersonId
+              KeyType: HASH
+          Projection:
+            ProjectionType: ALL
+      StreamSpecification:
+        StreamViewType: NEW_AND_OLD_IMAGES
+      PointInTimeRecoverySpecification:
+        PointInTimeRecoveryEnabled: true
+      Tags:
+        - Key: Environment
+          Value: !Ref Environment
+        - Key: Service
+          Value: client-management
+        - Key: Entity
+          Value: Client
+
+  # SQS Queue for Person Events
+  PersonEventsQueue:
+    Type: AWS::SQS::Queue
+    Properties:
+      QueueName: !Sub "person-events-${Environment}"
+      VisibilityTimeout: 60
+      MessageRetentionPeriod: 1209600  # 14 days
+      Tags:
+        - Key: Environment
+          Value: !Ref Environment
+        - Key: Project
+          Value: client-management
+
+  # SQS Queue for Client Events
+  ClientEventsQueue:
+    Type: AWS::SQS::Queue
+    Properties:
+      QueueName: !Sub "client-events-${Environment}"
+      VisibilityTimeout: 60
+      MessageRetentionPeriod: 1209600  # 14 days
+      Tags:
+        - Key: Environment
+          Value: !Ref Environment
+        - Key: Project
+          Value: client-management
+
+  # Dead Letter Queue for failed events
+  DeadLetterQueue:
+    Type: AWS::SQS::Queue
+    Properties:
+      QueueName: !Sub "dead-letter-${Environment}"
+      MessageRetentionPeriod: 1209600  # 14 days
+      Tags:
+        - Key: Environment
+          Value: !Ref Environment
+        - Key: Project
+          Value: client-management
+
+  # API Gateway
+  ClientManagementApi:
+    Type: AWS::Serverless::Api
+    Properties:
+      Name: !Sub "person-client-api-${Environment}"
+      StageName: !Ref Environment
+      Cors:
+        AllowMethods: "'GET,POST,PUT,DELETE,OPTIONS'"
+        AllowHeaders: "'Content-Type,X-Amz-Date,Authorization,X-Api-Key,X-Amz-Security-Token'"
+        AllowOrigin: "'*'"
+      Tags:
+        Environment: !Ref Environment
+        Service: person-client-management
+
+  # ===== PERSON MANAGEMENT LAMBDA FUNCTIONS =====
+  
+  # Create Person Function
+  CreatePersonFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub "create-person-${Environment}"
+      CodeUri: build/libs/function.jar
+      Handler: com.pala.micronaut_lambda_demo.function.CreatePersonFunction
+      Policies:
+        - DynamoDBCrudPolicy:
+            TableName: !Ref PersonTable
+        - Statement:
+            - Effect: Allow
+              Action:
+                - dynamodb:Query
+                - dynamodb:Scan
+              Resource: !Sub "${PersonTable.Arn}/index/*"
+      Events:
+        CreatePersonApi:
+          Type: Api
+          Properties:
+            RestApiId: !Ref ClientManagementApi
+            Path: /persons
+            Method: POST
+      Tags:
+        Environment: !Ref Environment
+        Service: person-management
+        Function: create-person
+
+  # List Persons Function
+  ListPersonsFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub "list-persons-${Environment}"
+      CodeUri: build/libs/function.jar
+      Handler: com.pala.micronaut_lambda_demo.function.ListPersonsFunction
+      Policies:
+        - DynamoDBReadPolicy:
+            TableName: !Ref PersonTable
+        - Statement:
+            - Effect: Allow
+              Action:
+                - dynamodb:Query
+                - dynamodb:Scan
+              Resource: !Sub "${PersonTable.Arn}/index/*"
+      Events:
+        ListPersonsApi:
+          Type: Api
+          Properties:
+            RestApiId: !Ref ClientManagementApi
+            Path: /persons
+            Method: GET
+      Tags:
+        Environment: !Ref Environment
+        Service: person-management
+        Function: list-persons
+
+  # Get Person By ID Function
+  GetPersonByIdFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub "get-person-${Environment}"
+      CodeUri: build/libs/function.jar
+      Handler: com.pala.micronaut_lambda_demo.function.GetPersonByIdFunction
+      Policies:
+        - DynamoDBReadPolicy:
+            TableName: !Ref PersonTable
+        - Statement:
+            - Effect: Allow
+              Action:
+                - dynamodb:Query
+                - dynamodb:Scan
+              Resource: !Sub "${PersonTable.Arn}/index/*"
+      Events:
+        GetPersonByIdApi:
+          Type: Api
+          Properties:
+            RestApiId: !Ref ClientManagementApi
+            Path: /persons/{id}
+            Method: GET
+      Tags:
+        Environment: !Ref Environment
+        Service: person-management
+        Function: get-person
+
+  # Update Person Function
+  UpdatePersonFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub "update-person-${Environment}"
+      CodeUri: build/libs/function.jar
+      Handler: com.pala.micronaut_lambda_demo.function.UpdatePersonFunction
+      Policies:
+        - DynamoDBCrudPolicy:
+            TableName: !Ref PersonTable
+        - Statement:
+            - Effect: Allow
+              Action:
+                - dynamodb:Query
+                - dynamodb:Scan
+              Resource: !Sub "${PersonTable.Arn}/index/*"
+      Events:
+        UpdatePersonApi:
+          Type: Api
+          Properties:
+            RestApiId: !Ref ClientManagementApi
+            Path: /persons/{id}
+            Method: PUT
+      Tags:
+        Environment: !Ref Environment
+        Service: person-management
+        Function: update-person
+
+  # Delete Person Function
+  DeletePersonFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub "delete-person-${Environment}"
+      CodeUri: build/libs/function.jar
+      Handler: com.pala.micronaut_lambda_demo.function.DeletePersonFunction
+      Policies:
+        - DynamoDBCrudPolicy:
+            TableName: !Ref PersonTable
+        - DynamoDBReadPolicy:
+            TableName: !Ref ClientTable
+        - Statement:
+            - Effect: Allow
+              Action:
+                - dynamodb:Query
+                - dynamodb:Scan
+              Resource: 
+                - !Sub "${PersonTable.Arn}/index/*"
+                - !Sub "${ClientTable.Arn}/index/*"
+      Events:
+        DeletePersonApi:
+          Type: Api
+          Properties:
+            RestApiId: !Ref ClientManagementApi
+            Path: /persons/{id}
+            Method: DELETE
+      Tags:
+        Environment: !Ref Environment
+        Service: person-management
+        Function: delete-person
+
+  # ===== CLIENT MANAGEMENT LAMBDA FUNCTIONS =====
+
+  # Create Client Function
+  CreateClientFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub "create-client-${Environment}"
+      CodeUri: build/libs/function.jar
+      Handler: com.pala.micronaut_lambda_demo.function.CreateClientFunction
+      Policies:
+        - DynamoDBCrudPolicy:
+            TableName: !Ref ClientTable
+        - DynamoDBReadPolicy:
+            TableName: !Ref PersonTable
+        - Statement:
+            - Effect: Allow
+              Action:
+                - dynamodb:Query
+                - dynamodb:Scan
+              Resource:
+                - !Sub "${ClientTable.Arn}/index/*"
+                - !Sub "${PersonTable.Arn}/index/*"
+      Events:
+        CreateClientApi:
+          Type: Api
+          Properties:
+            RestApiId: !Ref ClientManagementApi
+            Path: /clients
+            Method: POST
+      Tags:
+        Environment: !Ref Environment
+        Service: client-management
+        Function: create-client
+
+  # List Clients Function
+  ListClientsFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub "list-clients-${Environment}"
+      CodeUri: build/libs/function.jar
+      Handler: com.pala.micronaut_lambda_demo.function.ListClientsFunction
+      Policies:
+        - DynamoDBReadPolicy:
+            TableName: !Ref ClientTable
+        - Statement:
+            - Effect: Allow
+              Action:
+                - dynamodb:Query
+                - dynamodb:Scan
+              Resource: !Sub "${ClientTable.Arn}/index/*"
+      Events:
+        ListClientsApi:
+          Type: Api
+          Properties:
+            RestApiId: !Ref ClientManagementApi
+            Path: /clients
+            Method: GET
+      Tags:
+        Environment: !Ref Environment
+        Service: client-management
+        Function: list-clients
+
+  # Get Client By ID Function
+  GetClientByIdFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub "get-client-${Environment}"
+      CodeUri: build/libs/function.jar
+      Handler: com.pala.micronaut_lambda_demo.function.GetClientByIdFunction
+      Policies:
+        - DynamoDBReadPolicy:
+            TableName: !Ref ClientTable
+        - Statement:
+            - Effect: Allow
+              Action:
+                - dynamodb:Query
+                - dynamodb:Scan
+              Resource: !Sub "${ClientTable.Arn}/index/*"
+      Events:
+        GetClientByIdApi:
+          Type: Api
+          Properties:
+            RestApiId: !Ref ClientManagementApi
+            Path: /clients/{id}
+            Method: GET
+      Tags:
+        Environment: !Ref Environment
+        Service: client-management
+        Function: get-client
+
+  # Update Client Function
+  UpdateClientFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub "update-client-${Environment}"
+      CodeUri: build/libs/function.jar
+      Handler: com.pala.micronaut_lambda_demo.function.UpdateClientFunction
+      Policies:
+        - DynamoDBCrudPolicy:
+            TableName: !Ref ClientTable
+        - DynamoDBReadPolicy:
+            TableName: !Ref PersonTable
+        - Statement:
+            - Effect: Allow
+              Action:
+                - dynamodb:Query
+                - dynamodb:Scan
+              Resource:
+                - !Sub "${ClientTable.Arn}/index/*"
+                - !Sub "${PersonTable.Arn}/index/*"
+      Events:
+        UpdateClientApi:
+          Type: Api
+          Properties:
+            RestApiId: !Ref ClientManagementApi
+            Path: /clients/{id}
+            Method: PUT
+      Tags:
+        Environment: !Ref Environment
+        Service: client-management
+        Function: update-client
+
+  # Delete Client Function
+  DeleteClientFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub "delete-client-${Environment}"
+      CodeUri: build/libs/function.jar
+      Handler: com.pala.micronaut_lambda_demo.function.DeleteClientFunction
+      Policies:
+        - DynamoDBCrudPolicy:
+            TableName: !Ref ClientTable
+        - Statement:
+            - Effect: Allow
+              Action:
+                - dynamodb:Query
+                - dynamodb:Scan
+              Resource: !Sub "${ClientTable.Arn}/index/*"
+      Events:
+        DeleteClientApi:
+          Type: Api
+          Properties:
+            RestApiId: !Ref ClientManagementApi
+            Path: /clients/{id}
+            Method: DELETE
+      Tags:
+        Environment: !Ref Environment
+        Service: client-management
+        Function: delete-client
+
+  # ===== CONTACT MANAGEMENT LAMBDA FUNCTIONS =====
+
+  # Add Person Contact Function
+  AddPersonContactFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub "add-person-contact-${Environment}"
+      CodeUri: build/libs/function.jar
+      Handler: com.pala.micronaut_lambda_demo.function.AddPersonContactFunction
+      Policies:
+        - DynamoDBCrudPolicy:
+            TableName: !Ref PersonTable
+        - Statement:
+            - Effect: Allow
+              Action:
+                - dynamodb:Query
+                - dynamodb:Scan
+              Resource: !Sub "${PersonTable.Arn}/index/*"
+      Events:
+        AddPersonContactApi:
+          Type: Api
+          Properties:
+            RestApiId: !Ref ClientManagementApi
+            Path: /persons/{id}/contacts
+            Method: POST
+      Tags:
+        Environment: !Ref Environment
+        Service: person-management
+        Function: add-contact
+
+  # Delete Person Contact Function
+  DeletePersonContactFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub "delete-person-contact-${Environment}"
+      CodeUri: build/libs/function.jar
+      Handler: com.pala.micronaut_lambda_demo.function.DeletePersonContactFunction
+      Policies:
+        - DynamoDBCrudPolicy:
+            TableName: !Ref PersonTable
+        - Statement:
+            - Effect: Allow
+              Action:
+                - dynamodb:Query
+                - dynamodb:Scan
+              Resource: !Sub "${PersonTable.Arn}/index/*"
+      Events:
+        DeletePersonContactApi:
+          Type: Api
+          Properties:
+            RestApiId: !Ref ClientManagementApi
+            Path: /persons/{id}/contacts/{contactType}/{contactId}
+            Method: DELETE
+      Tags:
+        Environment: !Ref Environment
+        Service: person-management
+        Function: delete-contact
+
+  # Update Client Caregiver Function
+  UpdateClientCaregiverFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub "update-client-caregiver-${Environment}"
+      CodeUri: build/libs/function.jar
+      Handler: com.pala.micronaut_lambda_demo.function.UpdateClientCaregiverFunction
+      Policies:
+        - DynamoDBCrudPolicy:
+            TableName: !Ref ClientTable
+        - DynamoDBReadPolicy:
+            TableName: !Ref PersonTable
+        - Statement:
+            - Effect: Allow
+              Action:
+                - dynamodb:Query
+                - dynamodb:Scan
+              Resource:
+                - !Sub "${ClientTable.Arn}/index/*"
+                - !Sub "${PersonTable.Arn}/index/*"
+      Events:
+        UpdateClientCaregiverApi:
+          Type: Api
+          Properties:
+            RestApiId: !Ref ClientManagementApi
+            Path: /clients/{id}/caregiver
+            Method: PUT
+      Tags:
+        Environment: !Ref Environment
+        Service: client-management
+        Function: update-caregiver
+
+Outputs:
+  ApiGatewayUrl:
+    Description: "API Gateway endpoint URL"
+    Value: !Sub "https://${ClientManagementApi}.execute-api.${AWS::Region}.amazonaws.com/${Environment}"
+    Export:
+      Name: !Sub "${AWS::StackName}-api-url"
+
+  PersonTableName:
+    Description: "Person DynamoDB table name"
+    Value: !Ref PersonTable
+    Export:
+      Name: !Sub "${AWS::StackName}-person-table"
+
+  ClientTableName:
+    Description: "Client DynamoDB table name"
+    Value: !Ref ClientTable
+    Export:
+      Name: !Sub "${AWS::StackName}-client-table"

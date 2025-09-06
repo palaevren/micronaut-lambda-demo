@@ -1,0 +1,6 @@
+applicationType: default
+defaultPackage: com.pala.micronaut_lambda_demo
+testFramework: junit
+sourceLanguage: java
+buildTool: gradle_kotlin
+features: [amazon-api-gateway, app-name, aws-lambda, aws-lambda-events-serde, aws-lambda-handler-default, aws-v2-sdk, dynamodb, elasticsearch, gradle, graphql, http-client-test, java, java-application, junit, langchain4j-anthropic, logback, micronaut-aot, micronaut-build, micronaut-http-validation, openapi, properties, readme, serialization-jackson, shade, snapstart, static-resources, testcontainers, validation, x86]

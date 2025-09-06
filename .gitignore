@@ -1,0 +1,67 @@
+Thumbs.db
+.DS_Store
+.gradle
+build/
+target/
+out/
+.micronaut/
+.idea
+*.iml
+*.ipr
+*.iws
+.project
+.settings
+.classpath
+.factorypath
+
+# AWS and SAM specific
+.aws-sam/
+samconfig.toml
+.env
+.env.local
+.env.*.local
+
+# Lambda deployment artifacts
+function.jar
+*.zip
+
+# Logs
+logs/
+*.log
+*.log.*
+
+# Temporary files
+*.tmp
+*.temp
+.cache/
+
+# IDE specific
+.vscode/
+*.swp
+*.swo
+*~
+
+# OS specific
+.DS_Store?
+ehthumbs.db
+Icon?
+
+
+# Test reports
+test-results/
+reports/
+
+# Coverage reports
+.jacoco/
+jacoco.exec
+
+# Native image build artifacts
+*.so
+*.dylib
+*.dll
+
+# Backup and temporary files
+template-*.yaml
+!template.yaml
+deploy-*.sh
+!deploy-jar.sh
